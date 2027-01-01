@@ -4,6 +4,11 @@ This Go project aims to run GitHub Actions jobs in Firecracker microVMs.
 The command currently prints help and build information. Building and testing
 it requires neither Firecracker nor KVM.
 
+The [runner registration design](docs/github-runner-registration.md) covers
+signed HTTPS webhooks, REST polling and GitHub runner scale sets. The
+[example YAML](config.example.yaml) shows how each pool would use a GitHub
+App or personal access token. The CLI does not read configuration yet.
+
 ## Repository layout
 
 The project uses a [single Go module](https://go.dev/doc/modules/layout) with
@@ -13,12 +18,14 @@ one directory per executable and private packages under `internal/`.
 cmd/
   firecracker-ci/
     main.go          Process entry point
+docs/                Design proposals
 internal/
   cli/
     cli.go           Argument parsing and command output
     cli_test.go      Command behavior and exit status tests
 .githooks/           Local Git checks
 .github/workflows/   GitHub Actions workflows
+config.example.yaml  Proposed runner pool configuration
 go.mod               Module path and Go version
 Makefile             Development commands
 ```

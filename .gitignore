@@ -1,4 +1,5 @@
 /bin/
+/config.yaml
 *.test
 coverage.out
 coverage.html

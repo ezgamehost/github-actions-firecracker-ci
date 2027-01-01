@@ -1,0 +1,56 @@
+# yaml-language-server: $schema=./docs/config.schema.json
+# Proposed configuration. Replace the example host, IDs and secret paths.
+# Keep credentials outside this file. Each pool uses one source.
+version: 1
+host_max_runners: 12
+
+credentials:
+  builds:
+    app:
+      client_id: Iv1.example
+      installation_id: 345
+      private_key_file: /run/secrets/build-app.pem
+  tests:
+    pat_file: /run/secrets/test-pat
+
+# Omit this entire section when all pools use poll or scale_set.
+webhook:
+  # Use your own DNS name or a public IP such as 203.0.113.10.
+  public_host: hooks.example.com
+  listen: "0.0.0.0:443"
+  # For automatic TLS, replace both file paths with the acme block in the design.
+  tls:
+    cert_file: /run/tls/fullchain.pem
+    key_file: /run/tls/key.pem
+  hooks:
+    ci:
+      secret_file: /run/secrets/ci-webhook
+
+pools:
+  # runs-on: fc-build
+  - name: fc-build
+    source: webhook
+    hook: ci
+    credential: builds
+    repository: {name: acme/api, id: 101, owner_id: 20}
+    runner_group_id: 1
+    labels: [self-hosted, linux, x64, fc-build]
+    max_runners: 4
+
+  # runs-on: fc-test
+  - name: fc-test
+    source: poll
+    poll_interval: 60s
+    credential: tests
+    repository: {name: acme/api, id: 101, owner_id: 20}
+    runner_group_id: 1
+    labels: [self-hosted, linux, x64, fc-test]
+    max_runners: 2
+
+  # runs-on: fc-release
+  - name: fc-release
+    source: scale_set
+    credential: builds
+    organization: {name: acme, id: 20}
+    runner_group_id: 17
+    max_runners: 6
