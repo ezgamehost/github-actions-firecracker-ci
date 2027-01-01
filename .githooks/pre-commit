@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+git diff --cached --check
+
+# Check the index so partial commits see exactly the code being committed.
+snapshot=$(mktemp -d "${TMPDIR:-/tmp}/firecracker-ci.XXXXXXXX")
+trap 'rm -rf "$snapshot"' EXIT
+trap 'exit 1' HUP INT TERM
+git checkout-index --all --prefix="$snapshot/"
+
+# Share the linter cache, but keep staged binaries in the snapshot.
+mkdir -p bin/tools "$snapshot/bin"
+ln -s "$PWD/bin/tools" "$snapshot/bin/tools"
+
+for name in $(git rev-parse --local-env-vars); do
+    unset "$name"
+done
+
+if ! GOWORK=off make -C "$snapshot" check; then
+    echo "Review the staged changes with 'git diff --cached' and stage any fixes." >&2
+    exit 1
+fi
