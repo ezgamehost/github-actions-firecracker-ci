@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+[ "$#" = 1 ]
+[ "$1" = run ]
+[ "$ACTIONS_RUNNER_INPUT_JITCONFIG" = 'private-fixture' ]
+unset ACTIONS_RUNNER_INPUT_JITCONFIG
+trap 'exit 0' INT TERM
+echo started >> listeners
+while [ ! -f dispatch ]; do
+    [ ! -f finish ] || exit 0
+    sleep 0.02
+done
+"$PWD/bin/Runner.Worker" spawnclient 4 5
+echo finished > result

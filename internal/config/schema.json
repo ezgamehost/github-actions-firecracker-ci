@@ -1,12 +1,17 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Firecracker CI runner configuration (proposed)",
+  "title": "Firecracker CI runner configuration",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "host_max_runners", "credentials", "pools"],
+  "required": ["version", "state_dir", "host_max_runners", "firecracker", "credentials", "pools"],
   "properties": {
     "version": { "const": 1 },
+    "state_dir": {
+      "description": "Absolute path to a private directory dedicated to the controller.",
+      "allOf": [{ "$ref": "#/definitions/path" }]
+    },
     "host_max_runners": { "$ref": "#/definitions/positive" },
+    "firecracker": { "$ref": "#/definitions/firecracker" },
     "credentials": {
       "type": "object",
       "minProperties": 1,
@@ -30,9 +35,42 @@
   "then": { "required": ["webhook"] },
   "else": { "properties": { "webhook": false } },
   "definitions": {
-    "positive": { "type": "integer", "minimum": 1 },
+    "positive": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
     "name": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
-    "path": { "type": "string", "pattern": "^/.+" },
+    "path": {
+      "type": "string",
+      "pattern": "^/[^\\x00-\\x1f\\x7f]+$",
+      "not": { "pattern": "//|/\\.{1,2}(/|$)|/$" }
+    },
+    "firecracker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binary", "kernel", "rootfs", "boot_args", "vcpus", "memory_mib", "taps"],
+      "properties": {
+        "binary": { "$ref": "#/definitions/path" },
+        "kernel": { "$ref": "#/definitions/path" },
+        "rootfs": { "$ref": "#/definitions/path" },
+        "boot_args": {
+          "type": "string",
+          "maxLength": 2047,
+          "pattern": "^[ -~]*[!-~][ -~]*$"
+        },
+        "vcpus": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "memory_mib": {
+          "description": "Guest memory in MiB. The byte count must fit a signed 64-bit integer.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8796093022207
+        },
+        "taps": {
+          "description": "One preconfigured TAP interface per host slot, in slot order.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,14}$" }
+        }
+      }
+    },
     "credential": {
       "type": "object",
       "additionalProperties": false,
@@ -44,7 +82,7 @@
           "additionalProperties": false,
           "required": ["client_id", "installation_id", "private_key_file"],
           "properties": {
-            "client_id": { "type": "string", "minLength": 1 },
+            "client_id": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
             "installation_id": { "$ref": "#/definitions/positive" },
             "private_key_file": { "$ref": "#/definitions/path" }
           }
@@ -59,10 +97,17 @@
         "public_host": {
           "description": "Public DNS name or IP address without a scheme, port or path.",
           "type": "string",
-          "pattern": "^[A-Za-z0-9.:-]+$",
-          "anyOf": [{ "format": "hostname" }, { "format": "ipv4" }, { "format": "ipv6" }]
+          "anyOf": [
+            { "format": "hostname", "pattern": "^.+\\.([A-Za-z]{2,}|[Xx][Nn]--[A-Za-z0-9-]+)$" },
+            { "format": "ipv4", "pattern": "^[0-9.]+$" },
+            { "format": "ipv6" }
+          ]
         },
-        "listen": { "type": "string", "pattern": "^.*:[1-9][0-9]{0,4}$" },
+        "listen": {
+          "description": "Local IP address or localhost and port, for example [::]:443 or :8443.",
+          "type": "string",
+          "pattern": "^(localhost|[0-9.]+|\\[[0-9a-fA-F:.]+\\])?:[1-9][0-9]{0,4}$"
+        },
         "tls": { "$ref": "#/definitions/tls" },
         "hooks": {
           "type": "object",
@@ -80,33 +125,24 @@
       }
     },
     "tls": {
-      "oneOf": [
-        {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cert_file": { "$ref": "#/definitions/path" },
+        "key_file": { "$ref": "#/definitions/path" },
+        "acme": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["cert_file", "key_file"],
+          "required": ["email", "state_dir"],
           "properties": {
-            "cert_file": { "$ref": "#/definitions/path" },
-            "key_file": { "$ref": "#/definitions/path" }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["acme"],
-          "properties": {
-            "acme": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["email", "state_dir"],
-              "properties": {
-                "email": { "type": "string", "format": "email" },
-                "state_dir": { "$ref": "#/definitions/path" }
-              }
-            }
+            "email": { "type": "string", "format": "email", "pattern": "^[^@\\s]+@[^@\\s]+$" },
+            "state_dir": { "$ref": "#/definitions/path" }
           }
         }
-      ]
+      },
+      "if": { "required": ["acme"] },
+      "then": { "properties": { "cert_file": false, "key_file": false } },
+      "else": { "required": ["cert_file", "key_file"] }
     },
     "pool": {
       "type": "object",
@@ -117,13 +153,20 @@
         "credential": { "$ref": "#/definitions/name" },
         "source": { "enum": ["webhook", "poll", "scale_set"] },
         "hook": { "$ref": "#/definitions/name" },
-        "poll_interval": { "type": "string", "pattern": "^[1-9][0-9]*[smh]$" },
+        "poll_interval": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(h([0-9]+m)?([0-9]+s)?|m([0-9]+s)?|s)$"
+        },
         "repository": {
           "type": "object",
           "additionalProperties": false,
           "required": ["name", "id", "owner_id"],
           "properties": {
-            "name": { "type": "string", "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$" },
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9]+(-[A-Za-z0-9]+)*/[A-Za-z0-9_.-]{1,100}$",
+              "not": { "pattern": "/\\.{1,2}$" }
+            },
             "id": { "$ref": "#/definitions/positive" },
             "owner_id": { "$ref": "#/definitions/positive" }
           }
@@ -133,7 +176,7 @@
           "additionalProperties": false,
           "required": ["name", "id"],
           "properties": {
-            "name": { "type": "string", "pattern": "^[A-Za-z0-9-]+$" },
+            "name": { "type": "string", "pattern": "^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$" },
             "id": { "$ref": "#/definitions/positive" }
           }
         },
@@ -149,7 +192,11 @@
           "minItems": 1,
           "maxItems": 100,
           "uniqueItems": true,
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": { "pattern": "^\\s|\\s$|[\\x00-\\x1f\\x7f]" }
+          }
         },
         "max_runners": { "$ref": "#/definitions/positive" }
       },

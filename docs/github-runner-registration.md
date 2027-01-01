@@ -1,7 +1,5 @@
 # GitHub runner registration
 
-**Proposed.** The CLI does not yet consume events or register runners.
-
 Run one controller on a Firecracker host. Each pool gets one source of job
 demand, one GitHub credential and a limit on concurrent microVMs. A host can
 run all three sources at once. Each VM starts a [just-in-time (JIT) runner][jit]
@@ -23,10 +21,16 @@ to a named pool and report how many runners it needs.
 ## Configuration and routing
 
 The [example YAML](../config.example.yaml) shows three pools on one host.
-Use `config.yaml` by default and allow `--config PATH` to override it. The
-[editor schema](config.schema.json) checks the file's structure. At startup
-also check references, secrets and host limits before contacting GitHub.
-Reject unknown fields, duplicate keys and missing or ambiguous choices.
+Use `firecracker-ci --check --config PATH` for offline validation. The
+[embedded schema](../internal/config/schema.json) also works in YAML editors.
+The loader checks references, limits and routing, rejects unknown fields
+and duplicate keys, and requires a single source and scope per pool.
+
+Run `firecracker-ci --config PATH` to start the controller. It checks secret
+files, local host requirements and listener settings before contacting GitHub.
+Keep secret files readable only by the service account. Use a private local
+`state_dir` with mode 0700. The [host and guest guide](firecracker.md)
+covers disk, network, image and process requirements.
 
 - Give each pool a unique lowercase name. In the example, workflows
   use `runs-on: fc-build`, `runs-on: fc-test` or `runs-on: fc-release`.
@@ -56,7 +60,9 @@ the signing key on the controller. For REST calls, exchange a short-lived
 App JWT for an installation token. Cache it in memory per installation and
 permission scope, refresh before expiry and invalidate on revocation. For a
 PAT, load the token from its secret file and reload on rotation. Pause the
-affected pools if access is revoked.
+affected pools if access is revoked. Multiple installations of one App
+can share its private key and webhook. Configure a separate credential with
+the correct installation ID for each account.
 
 | Registration scope | App or fine-grained PAT | Classic PAT |
 | --- | --- | --- |
@@ -81,8 +87,9 @@ public address. Route public TCP port 443 to that socket.
 | `hooks.example.com` | `https://hooks.example.com/webhooks/github/ci` | Point DNS to the host. |
 | `203.0.113.10` | `https://203.0.113.10/webhooks/github/ci` | Assign or forward the IP. |
 
-Both addresses are examples. A custom domain needs no fixed IP in the
-configuration. Use only a hostname or IP here. Reject schemes, ports, paths
+Both addresses are illustrative. Supply the public IP or manage DNS and
+network forwarding yourself. The controller runs the HTTPS server and
+manages certificates. It does not allocate addresses or modify DNS. Use only a hostname or IP here. Reject schemes, ports, paths
 and wildcards. Bracket IPv6 literals when building the URL. Never derive
 the public URL from incoming HTTP headers.
 
@@ -96,6 +103,9 @@ for clients that omit SNI when connecting by IP. Support two exclusive modes.
 - **Automatic certificate.** Replace the example's `tls` block with the
   following to request a Let's Encrypt certificate via [TLS-ALPN-01][challenge].
   Pass TLS through to the controller on port 443, including ACME challenges.
+  Enabling ACME registers an account and accepts the [Let's Encrypt
+  subscriber agreement](https://letsencrypt.org/repository/). Use it only
+  if authorized to accept those terms for the configured host.
 
   ```yaml
   tls:
@@ -106,10 +116,11 @@ for clients that omit SNI when connecting by IP. Support two exclusive modes.
 
 Order only for the configured host. Use the default ACME profile for DNS
 names and the `shortlived` profile for [IP certificates][ip-cert], which last
-160 hours. Persist ACME keys and certificates in protected storage. Schedule
-early renewal, retry with backoff and alert before expiry. If no valid
-certificate remains, stop accepting deliveries and mark the endpoint
-unhealthy. Never serve plaintext. After recovery, rescan jobs to cover the gap.
+160 hours. Keep the ACME state directory private (0700). The service stores the
+account key and certificate bundle there. Schedule
+early renewal and retry with backoff. Monitor certificate errors in the
+service logs. Without a valid certificate the listener refuses deliveries.
+A replacement after expiry triggers a job rescan.
 
 ## Webhook pools
 
@@ -162,16 +173,18 @@ deliveries automatically][redelivery].
 2. Fetch the [jobs for the current run attempt][jobs]. Apply the same
    label rules and job transitions as webhook deliveries. Refresh tracked
    jobs individually when they disappear. A partial scan cannot prove
-   cancellation.
-3. Share scans per credential and repository, stagger polls and use
+   cancellation. The controller checks the stored job revision before applying
+   a REST response to avoid undoing a newer webhook. A 404 for one job in a
+   verified repository sets that job aside until it reappears. A failure
+   to verify the repository pauses the pool.
+3. Share overlapping scans per credential and repository and use
    conditional GETs where available. Respect [GitHub's rate limits][retry]
    and pause new registrations if demand cannot be confirmed.
 
 ## Scale set pools
 
-Isolate GitHub's public preview [Go client][sdk] behind a small adapter.
-The proposed pin, v0.5.0, [requires Go 1.27.3][module]. Update the module
-minimum when introducing that dependency.
+The scale set adapter uses GitHub's public preview [Go client][sdk]
+v0.5.0, which [requires Go 1.27.3][module].
 
 1. Construct the [client][client] with the configured App installation or
    PAT. Let it handle token exchanges. Resolve the set by scope, group and
@@ -186,8 +199,9 @@ minimum when introducing that dependency.
    snapshots. This includes running jobs. Individual messages can be truncated
    or repeated. An empty long poll leaves the last target unchanged.
 4. On disconnect, pause new starts until a fresh session supplies statistics.
-   Leave existing jobs running. Close the session on shutdown and retain the
-   set for restart.
+   Discard an in-flight JIT response from a previous session, cancel pending
+   guest handshakes and verify immutable scope IDs on reconnect. Leave existing jobs running. Close
+   the session on shutdown and retain the set for restart.
 
 ## From demand to a runner
 
@@ -233,18 +247,27 @@ Disable blind retries of creation requests, including SDK retries. On restart,
 compare reservations with live VMs and GitHub registrations. Remove an orphan
 only after verifying ownership, scope and that its VM is gone. If a response
 was lost, discard that reservation after cleanup and obtain a fresh JIT
-configuration if demand remains. Alert on unresolved ownership.
+configuration if demand remains. An empty response to a name lookup starts
+a 30-second grace period. The controller requires another negative lookup
+after that period before replacing an uncertain registration. Investigate
+ownership errors in the logs before making manual changes.
+
+During an API outage the controller can still discard exited guests' local
+disks. It retains the reservation for verified remote cleanup. Delivery IDs
+and completed or unavailable jobs are retained for seven days. A cleanup
+runs on startup and every six hours.
 
 ## Implementation and verification
 
-Keep GitHub authentication, event parsing, polling and registration in
-`internal/github`. Let `internal/runner` own capacity decisions and reservations.
-It should be testable with a fake clock, registrar and VM host. Firecracker
-only needs the VM identity, host policy and one-time runner configuration.
+Run `make check`, `make race` and `make coverage` from the repository root.
+The contract tests exercise GitHub REST and the scale set SDK against local
+HTTP fixtures. The end-to-end tests pass signed TLS requests and polling
+results through SQLite, the Firecracker driver and a guest worker. They use
+a process stand-in for the VMM. See [host verification](firecracker.md)
+for the real VM smoke test.
 
-Test each source with both credential types at repository and organization
-scope. Before enabling production registration, verify these cases with
-recorded fixtures, then a private sandbox repository.
+Before enabling production registration, use a private sandbox repository
+to verify the following with the actual network, image and credentials.
 
 - A custom domain and a bare IP both pass certificate checks. A mismatched
   certificate, invalid signature or wrong installation creates no demand.

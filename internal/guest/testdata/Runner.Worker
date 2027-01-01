@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+[ "$*" = 'spawnclient 4 5' ]
+[ -z "${ACTIONS_RUNNER_INPUT_JITCONFIG-}" ]
+echo running > worker
+while [ ! -f finish ]; do
+    sleep 0.02
+done

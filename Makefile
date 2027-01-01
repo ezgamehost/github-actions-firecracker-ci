@@ -3,7 +3,7 @@ GOLANGCI_LINT := bin/tools/$(GOLANGCI_LINT_VERSION)/golangci-lint
 GOLANGCI_LINT_SOURCE := https://raw.githubusercontent.com/golangci/golangci-lint
 INSTALLER_SHA256 := 1022ddb4d87ed252350ed03fc9677e250a4ae95cc6bcd4658c2a20a8a23d390f
 
-.PHONY: check build fmt hooks lint test
+.PHONY: check build coverage fmt hooks lint race test
 
 check: lint build test
 
@@ -22,6 +22,13 @@ lint: $(GOLANGCI_LINT)
 
 test:
 	go test ./...
+
+race:
+	go test -race -shuffle=on ./...
+
+coverage:
+	go test -coverpkg=./... -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out | tail -n 1
 
 $(GOLANGCI_LINT):
 	mkdir -p $(@D)

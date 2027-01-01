@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+[ "$*" = 'spawnclient 3 4' ]
+read -r request <&3
+[ "$request" = job ]
+echo accepted >&4
